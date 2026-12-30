@@ -26,11 +26,13 @@ const FIRST_RATE: SampleRate = NonZero::new(48_000).unwrap();
 pub(crate) fn feed() -> (Player, Feed) {
     let shared = Arc::new(Shared::default());
     let player = Player(shared.clone());
+    // a mixer asks for the format as it takes the source and pulls later, so what it is told has to
+    // hold even when a chunk comes in between
     let feed = Feed {
         shared,
         current: None,
         silent: true,
-        run: 0,
+        run: run_of(FIRST_CHANNELS),
         channels: FIRST_CHANNELS,
         rate: FIRST_RATE,
     };

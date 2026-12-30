@@ -1312,14 +1312,29 @@ impl Heard {
 struct Join<F: Fetch> {
     ended: TrackId,
     loaded: F::Loaded,
-    next: Option<(TrackId, Option<Duration>)>,
+    next: Option<Following>,
     at: u64,
     /// Where the ended track's own sound stops, when the output reopens at another rate for the
     /// next one. Silence fills the rest up to `at`, and the next track is written only after that.
     apart: Option<u64>,
-    /// Whether the decoder ran through the next track before this join was heard, so that track's
-    /// own end waits for it.
-    then_ends: bool,
+}
+
+/// The track being decoded behind a join that is still to be heard.
+struct Following {
+    id: TrackId,
+    length: Option<Duration>,
+    /// Whether the decoder has run through it already, so its own end waits for the join.
+    spent: bool,
+}
+
+impl Following {
+    fn new(id: TrackId, length: Option<Duration>) -> Self {
+        Self {
+            id,
+            length,
+            spent: false,
+        }
+    }
 }
 
 /// Decodes and writes until told otherwise. Every wait here is on the queue draining or on a
@@ -1372,8 +1387,9 @@ fn audio_loop<F: Fetch>(
         let apart = joining.as_ref().is_some_and(|join| join.apart.is_some())
             || reopens_by.is_some_and(|by| Instant::now() < by);
         // a track that ends before the join into it is heard waits for that join first
-        let then_ends = joining.as_ref().is_some_and(|join| join.then_ends);
-        let idle = current.is_none() || !playing || apart || then_ends || paced.full();
+        let following = joining.as_ref().and_then(|join| join.next.as_ref());
+        let spent = following.is_some_and(|next| next.spent);
+        let idle = current.is_none() || !playing || apart || spent || paced.full();
         let job = match (stashed.take(), idle) {
             (Some(job), _) => Some(job),
             (None, false) => match jobs.try_recv() {
@@ -1416,20 +1432,20 @@ fn audio_loop<F: Fetch>(
             joins
                 .send(Joined {
                     ended: ended.clone(),
-                    next: next.as_ref().map(|(id, _)| id.clone()),
+                    next: next.as_ref().map(|next| next.id.clone()),
                 })
                 .ok();
             events.send(PlaybackEvent::Ended { id: Some(ended) }).ok();
             heard.set(current.as_ref().map(|held| held.mark(paced.rate())));
             unclaimed = next.is_some();
             match next {
-                Some((id, duration)) => {
+                Some(Following { id, length, .. }) => {
                     if let Some(following) = &current
                         && paced.follow_rate(following.rate)
                     {
                         reopens_by = Some(Instant::now() + REOPEN_WAIT);
                     }
-                    announce_length(&events, &id, duration);
+                    announce_length(&events, &id, length);
                     events
                         .send(PlaybackEvent::Playing {
                             id: Some(id),
@@ -1516,7 +1532,7 @@ fn audio_loop<F: Fetch>(
                             &events,
                         );
                         if let Some(following) = &mut current {
-                            join.next = Some((id, duration));
+                            join.next = Some(Following::new(id, duration));
                             join.apart = line_up(&mut paced, following, &mut written);
                             join.at = following.offset;
                         }
@@ -1671,7 +1687,9 @@ fn audio_loop<F: Fetch>(
 
         let Some(samples) = held.take(CHUNK, paced.buffer(held.samples(CHUNK))) else {
             if let Some(join) = &mut joining {
-                join.then_ends = true;
+                if let Some(next) = &mut join.next {
+                    next.spent = true;
+                }
                 // A track shorter than what the resampler holds back never pushed out the sound
                 // right before its own join, so that is let out here or the join is never heard.
                 if written < join.at {
@@ -1701,7 +1719,7 @@ fn audio_loop<F: Fetch>(
                     normalise,
                     &events,
                 );
-                current.as_ref().map(|_| (id, duration))
+                current.as_ref().map(|_| Following::new(id, duration))
             });
             // A track that follows is written straight in behind this one, so the resampler
             // carries on across the join, as one signal at the same format or a new span at
@@ -1724,7 +1742,6 @@ fn audio_loop<F: Fetch>(
                 next,
                 at,
                 apart,
-                then_ends: false,
             });
             continue;
         };

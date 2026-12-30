@@ -827,7 +827,7 @@ mod tests {
         for rate in [DEVICE, 44_100] {
             for following in [0, 6] {
                 let (cue, _) = Cue::new();
-                let (player, source) = feed();
+                let (player, source) = started();
                 let format = PublishedFormat::default();
                 let mut queue = Queue::new(Arc::new(player), format, DEVICE, cue.clone());
                 let mut join: u64 = (0..6).map(|_| write(&mut queue, 0.25, rate)).sum();
@@ -900,7 +900,16 @@ mod tests {
         let mono = || packet(vec![MONO; 101], 1, 48_000).unwrap();
         let stereo = || packet(vec![STEREO; 200], 2, 48_000).unwrap();
 
+        let (channels, samples) = (source.channels().get(), source.current_span_len());
         queue.write(mono());
+        assert_eq!(channels, source.channels().get());
+        assert_eq!(samples, source.current_span_len());
+        assert_eq!(
+            run(&mut source),
+            0.,
+            "the format was asked for before anything was queued"
+        );
+
         let join = 101 + queue.write(stereo()) as u64;
         queue.write(mono());
         assert_eq!(run(&mut source), MONO);
@@ -921,9 +930,17 @@ mod tests {
         assert_eq!(run(&mut source), MONO, "what was cleared never plays");
     }
 
+    /// A feed past the silence it starts with, so what is queued plays from the first sample.
+    fn started() -> (Player, Feed) {
+        let (player, mut source) = feed();
+        let silence = source.current_span_len().unwrap_or_default();
+        source.by_ref().take(silence).for_each(drop);
+        (player, source)
+    }
+
     /// A player and the chain its queue plays through, as an output opens them.
     fn open() -> (Player, impl Iterator<Item = f32>, PublishedFormat) {
-        let (player, queue) = feed();
+        let (player, queue) = started();
         let format = PublishedFormat::default();
         let writer = EqualizerWriter::new(true, false, Curve::bands(&[12.; 10]));
         let chain = Chain {
