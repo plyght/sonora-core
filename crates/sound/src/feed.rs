@@ -105,32 +105,34 @@ impl Feed {
         if self.shared.closed.load(Ordering::Relaxed) {
             return None;
         }
-        self.silent = self.shared.paused.load(Ordering::Relaxed) || !self.line_up();
-        self.run = match &mut self.current {
-            Some(chunk) if !self.silent => {
-                chunk.announce();
-                chunk.left().min(run_of(self.channels))
-            }
-            _ => run_of(self.channels),
+        let lined_up = match self.shared.paused.load(Ordering::Relaxed) {
+            true => None,
+            false => self.line_up(),
         };
+        self.silent = lined_up.is_none();
+        self.run = lined_up.unwrap_or_else(|| run_of(self.channels));
         Some(())
     }
 
     /// Makes `current` a chunk with something left to play, letting go of the ones that ended or
-    /// were retired on the way. Returns whether there was one.
-    fn line_up(&mut self) -> bool {
+    /// were retired on the way, and has it announce its format. Returns how many samples of it the
+    /// next run plays, or `None` when there was no such chunk. A clear can retire the chunk at any
+    /// moment, so what it has left is read once here and never again before the run is over.
+    fn line_up(&mut self) -> Option<usize> {
         loop {
             if let Some(chunk) = &self.current {
-                if chunk.left() > 0 {
+                let left = chunk.left();
+                if left > 0 {
                     self.channels = chunk.channels();
                     self.rate = chunk.rate();
-                    return true;
+                    chunk.announce();
+                    return Some(left.min(run_of(self.channels)));
                 }
                 // counted out before the next chunk announces its format
                 self.current = None;
             }
             if self.shared.waiting.load(Ordering::Acquire) == 0 {
-                return false;
+                return None;
             }
             self.current = self.shared.chunks().pop_front();
             self.shared.waiting.fetch_sub(1, Ordering::Relaxed);
