@@ -1642,6 +1642,7 @@ fn audio_loop<F: Fetch>(
                             }
                             held.base = position;
                             held.offset = 0;
+                            held.spent = false;
                         }
                     }
                     joining = None;
@@ -1671,8 +1672,14 @@ fn audio_loop<F: Fetch>(
             false => held.take(CHUNK, paced.buffer(held.samples(CHUNK))),
         };
         let Some(samples) = decoded else {
-            if joining.is_some() {
+            if let Some(join) = &mut joining {
                 held.spent = true;
+                // A track shorter than what the resampler holds back never pushed out the sound
+                // right before its own join, so that is let out here or the join is never heard.
+                if written < join.at {
+                    written += paced.flush() as u64;
+                    join.at = join.at.min(written);
+                }
                 continue;
             }
             // the decoder is done, but its last samples are still queued
@@ -1885,6 +1892,8 @@ mod tests {
     const CLIP: Duration = Duration::from_secs(4);
     /// The track whose clip is over in less time than the decoder runs ahead of the sound.
     const SHORT: &str = "short";
+    /// The track whose clip is over before a resampler lets out the end of the one ahead of it.
+    const BLIP: &str = "blip";
     /// How long a test waits for the engine before it fails.
     const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -1927,9 +1936,10 @@ mod tests {
 
         fn open(&self, id: &TrackId, clip: &Clip, _at: Duration) -> Option<Decoded> {
             self.opened.lock().unwrap().push((id.clone(), clip.load));
-            let length = match id == SHORT {
-                true => CLIP / 8,
-                false => CLIP,
+            let length = match id {
+                id if id == SHORT => CLIP / 8,
+                id if id == BLIP => Duration::from_millis(1),
+                _ => CLIP,
             };
             let media = sound::decode::Media::new(std::io::Cursor::new(silence(length)));
             let decoder = rodio::Decoder::builder().with_data(media).build().ok()?;
@@ -2118,15 +2128,17 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs an audio output"]
     async fn a_track_shorter_than_the_queue_ends_in_its_turn() {
-        let (player, mut events) = start(Clips::default(), config());
-        let (one, short) = (TrackId::from("one"), TrackId::from(SHORT));
-        player.load(&one, Duration::ZERO, false).unwrap();
-        player.preload(&short, true).unwrap();
-        for ended in [one, short] {
-            let next = until(&mut events, |event| {
-                matches!(event, PlaybackEvent::Ended { .. })
-            });
-            assert_eq!(next.await.id(), Some(&ended));
+        for short in [SHORT, BLIP] {
+            let (player, mut events) = start(Clips::default(), config());
+            let (one, short) = (TrackId::from("one"), TrackId::from(short));
+            player.load(&one, Duration::ZERO, false).unwrap();
+            player.preload(&short, true).unwrap();
+            for ended in [one, short] {
+                let next = until(&mut events, |event| {
+                    matches!(event, PlaybackEvent::Ended { .. })
+                });
+                assert_eq!(next.await.id(), Some(&ended));
+            }
         }
     }
 
