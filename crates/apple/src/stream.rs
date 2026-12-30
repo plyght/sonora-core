@@ -730,9 +730,7 @@ mod tests {
             }
         };
         let read = async {
-            let mut source = open_asset(&reqwest::Client::new(), &url, "test")
-                .await
-                .unwrap();
+            let mut source = open_asset(&tls::client(), &url, "test").await.unwrap();
             let mut bytes = Vec::new();
             while let Some(chunk) = Source::chunk(&mut source).await.unwrap() {
                 bytes.extend_from_slice(&chunk);
@@ -864,7 +862,7 @@ audio.mp4
                 .unwrap();
             String::from_utf8(request).unwrap().to_ascii_lowercase()
         };
-        let http = reqwest::Client::new();
+        let http = tls::client();
         let (request, opened) = tokio::join!(server, open_asset(&http, &url, "test"));
         opened.unwrap();
         assert!(!request.contains("x-apple-music-user-token"));

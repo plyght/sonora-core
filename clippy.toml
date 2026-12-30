@@ -1,0 +1,5 @@
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "it reads the system's root certificates anew, `tls::client` shares them" },
+    { path = "reqwest::Client::builder", reason = "it reads the system's root certificates anew, `tls::builder` shares them" },
+    { path = "reqwest::ClientBuilder::new", reason = "it reads the system's root certificates anew, `tls::builder` shares them" },
+]

@@ -75,7 +75,7 @@ pub async fn follow(link: &str) -> Option<Followed> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     let client = CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            tls::builder()
                 .timeout(TIMEOUT)
                 .redirect(reqwest::redirect::Policy::custom(https_only))
                 .build()

@@ -456,13 +456,12 @@ fn file(service: &str) -> PathBuf {
 fn http() -> &'static reqwest::Client {
     static HTTP: OnceLock<reqwest::Client> = OnceLock::new();
     HTTP.get_or_init(|| {
-        let builder = reqwest::Client::builder()
+        let builder = tls::builder()
             .timeout(REQUEST_WAIT)
             .referer(false)
             .redirect(music::link::same_host());
-        // Loopback tests run without the app installing a crypto provider.
         #[cfg(test)]
-        let builder = music::tls::preconfigure(builder.no_proxy());
+        let builder = builder.no_proxy();
         builder.build().unwrap_or_default()
     })
 }

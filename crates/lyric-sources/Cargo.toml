@@ -13,6 +13,7 @@ flate2.workspace = true
 log.workspace = true
 lyrics.workspace = true
 music.workspace = true
+tls.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true

@@ -30,8 +30,9 @@ mod redact;
 pub mod smart;
 mod song_ref;
 pub use song_ref::{Isrc, SongRef};
+/// The desktop app builds its own clients with this too.
+pub use tls;
 pub mod stations;
-pub mod tls;
 pub use item_id::ItemId;
 mod track_id;
 pub use track_id::TrackId;

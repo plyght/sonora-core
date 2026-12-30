@@ -77,7 +77,7 @@ async fn run(
     mut outgoing: UnboundedReceiver<Request>,
     heard: UnboundedSender<Heard>,
 ) {
-    let connector = music::tls::websocket().map(Connector::Rustls);
+    let connector = tls::websocket().map(Connector::Rustls);
     let limits = WebSocketConfig::default().max_message_size(Some(LARGEST_REPLY));
     let connecting =
         tokio_tungstenite::connect_async_tls_with_config(&url, Some(limits), false, connector);

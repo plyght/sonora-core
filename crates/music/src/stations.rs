@@ -12,7 +12,7 @@ use sound::radio::{self, Fence, Tuned};
 
 use crate::fitted;
 use crate::picture::{self, PublicOnly};
-use crate::{RadioStation, StationDraft, Track, tls};
+use crate::{RadioStation, StationDraft, Track};
 
 /// What a station's note puts between the artist and the title, by the convention most follow.
 const ARTIST_TITLE: &str = " - ";
@@ -32,7 +32,7 @@ static SHARED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default
 /// Connects only to public addresses. `None` when it cannot be built, and then no shared station
 /// plays.
 static GUARDED: LazyLock<Option<Client>> = LazyLock::new(|| {
-    radio::patient(tls::preconfigure(Client::builder()))
+    radio::patient(tls::builder())
         .redirect(Policy::none())
         .dns_resolver(Arc::new(PublicOnly))
         .build()
@@ -322,7 +322,7 @@ mod tests {
 
     /// The client of a shared station, for which every name leads to this machine.
     static OUTSIDE: LazyLock<Option<Client>> = LazyLock::new(|| {
-        tls::preconfigure(Client::builder())
+        tls::builder()
             .redirect(Policy::none())
             .dns_resolver(Arc::new(Here))
             .build()

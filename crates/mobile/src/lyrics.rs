@@ -109,7 +109,7 @@ pub trait LyricsListener: Send + Sync {
 
 /// Every source the phone knows. Which are asked and in what order is up to [`choice`].
 pub(crate) fn sources(spotify: Arc<dyn LyricsProvider>) -> Vec<Arc<dyn LyricsProvider>> {
-    let http = music::tls::client();
+    let http = tls::client();
     vec![
         Arc::new(subsonic::SubsonicLyrics::new()),
         Arc::new(jellyfin::JellyfinLyrics::new()),

@@ -30,6 +30,7 @@ crates/
               the standalone lyrics sources: LRCLIB, NetEase, Kugou, lrc.red, Unison and Genius
   artwork/    public cover lookup and upload for a track whose own art cannot be shared
   storage/    the state.sqlite and cache.sqlite paths, schema and connection setup
+  tls/        the TLS setup every http client is built with, so they share one root store
   agent/      the version and user agents Sonora introduces itself to services with
   widevine/   the Widevine CDM host, pssh and CENC fMP4 parsing, for any DRM'd provider
   mobile/     what the phone apps link: the accounts, the player task, downloads and the library behind one
@@ -53,7 +54,7 @@ spotify → soloist → music
 spotify → spotiffi
 local → storage
 music → widevine
-anything → agent
+anything → agent, tls
 ```
 
 - A provider never depends on another provider. What two of them share goes into `music`, into

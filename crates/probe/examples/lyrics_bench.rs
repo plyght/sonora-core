@@ -35,7 +35,7 @@ struct Row {
 }
 
 fn providers() -> Vec<Arc<dyn LyricsProvider>> {
-    let http = reqwest::Client::new();
+    let http = tls::client();
     vec![
         Arc::new(spotify::SpotifyLyrics::from_env()),
         Arc::new(youtube::YouTubeLyrics::new()),

@@ -50,7 +50,7 @@ const ICY_EVERY: &str = "icy-metaint";
 /// The client every station is reached through. A station is somebody else's server, so it is
 /// sent no credentials and no cookies.
 static HTTP: LazyLock<Client> =
-    LazyLock::new(|| patient(Client::builder()).build().unwrap_or_default());
+    LazyLock::new(|| patient(tls::builder()).build().unwrap_or_default());
 
 /// Gives `client` the patience a station needs and the name Sonora goes by.
 pub fn patient(client: ClientBuilder) -> ClientBuilder {

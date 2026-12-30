@@ -187,7 +187,7 @@ impl Query {
 /// The client a sign-in is made with. It stays on the server the listener named, since a redirect
 /// would otherwise take the password along.
 pub(crate) fn signing_in() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    tls::builder()
         .referer(false)
         .redirect(music::link::same_host())
         .build()
@@ -257,7 +257,7 @@ pub(crate) fn account(
 /// The name the server at `server` goes by, from the public part of its system info that any
 /// client may read. `None` when it cannot be asked or names nothing.
 pub async fn server_name(server: &str) -> Option<String> {
-    let answer: serde_json::Value = reqwest::Client::new()
+    let answer: serde_json::Value = tls::client()
         .get(format!("{server}/System/Info/Public"))
         .timeout(SERVER_NAME_WAIT)
         .send()
@@ -275,7 +275,7 @@ impl JellyfinClient {
     pub fn new(credentials: &Credentials) -> Self {
         let server = credentials.server.trim_end_matches('/').to_owned();
         Self {
-            http: reqwest::Client::new(),
+            http: tls::client(),
             covers: Covers::new(&server),
             session: Session::default(),
             device_id: credentials.device_id.clone(),

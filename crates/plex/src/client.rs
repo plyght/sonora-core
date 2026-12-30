@@ -101,14 +101,14 @@ pub(crate) struct Inner {
 
 impl PlexClient {
     pub fn new(stored: Credentials, client_id: String, slug: &'static str) -> Result<Self> {
-        let http = reqwest::Client::builder()
+        let http = tls::builder()
             .connect_timeout(CONNECT)
             .read_timeout(STALL)
             .https_only(true)
             .redirect(music::link::same_host())
             .build()
             .context("cannot build the plex http client")?;
-        let tv = reqwest::Client::builder()
+        let tv = tls::builder()
             .https_only(true)
             .redirect(music::link::same_host())
             .build()

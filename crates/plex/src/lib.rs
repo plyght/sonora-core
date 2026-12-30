@@ -73,7 +73,7 @@ impl PlexProvider {
         prompt: &PromptSink,
         input: &mut InputSource,
     ) -> Result<ProviderSession> {
-        let http = reqwest::Client::builder()
+        let http = tls::builder()
             .https_only(true)
             .redirect(music::link::same_host())
             .build()

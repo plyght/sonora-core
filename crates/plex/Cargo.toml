@@ -14,6 +14,7 @@ gethostname.workspace = true
 log.workspace = true
 lyrics.workspace = true
 music.workspace = true
+tls.workspace = true
 percent-encoding.workspace = true
 reqwest.workspace = true
 rodio.workspace = true

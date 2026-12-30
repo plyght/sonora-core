@@ -20,6 +20,7 @@ encoding_rs.workspace = true
 futures.workspace = true
 jiff.workspace = true
 log.workspace = true
+tls.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 rodio = { workspace = true, features = [

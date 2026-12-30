@@ -34,6 +34,7 @@ spotify = { path = "crates/spotify" }
 storage = { path = "crates/storage" }
 subsonic = { path = "crates/subsonic" }
 tidal = { path = "crates/tidal" }
+tls = { path = "crates/tls" }
 widevine = { path = "crates/widevine" }
 youtube = { path = "crates/youtube" }
 

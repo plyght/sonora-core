@@ -550,7 +550,7 @@ fn xrpc(server: &str, method: &str) -> String {
 fn http() -> Result<&'static reqwest::Client> {
     static HTTP: OnceLock<reqwest::Result<reqwest::Client>> = OnceLock::new();
     HTTP.get_or_init(|| {
-        reqwest::Client::builder()
+        tls::builder()
             .https_only(true)
             .timeout(REQUEST_WAIT)
             .build()

@@ -13,8 +13,6 @@ use reqwest::header::{AUTHORIZATION, COOKIE, LOCATION};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Request, Response, StatusCode, Url};
 
-use crate::tls;
-
 /// How many redirects a picture may take, the same as reqwest's default policy.
 const REDIRECTS: usize = 10;
 /// The longest address taken from another listener, the same as the session server's limit.
@@ -52,7 +50,7 @@ static PROXIES: LazyLock<Vec<String>> = LazyLock::new(|| {
 /// Connects anywhere, for the listener's own servers. `None` when it cannot be built, since a
 /// default client would follow redirects unchecked.
 static OPEN: LazyLock<Option<Client>> = LazyLock::new(|| {
-    tls::preconfigure(Client::builder())
+    tls::builder()
         .redirect(Policy::none())
         .build()
         .inspect_err(|error| log::error!("picture: cannot build the client: {error}"))
@@ -61,7 +59,7 @@ static OPEN: LazyLock<Option<Client>> = LazyLock::new(|| {
 /// Connects only to public addresses. `None` when it cannot be built, since a client without the
 /// resolver would connect anywhere.
 static GUARDED: LazyLock<Option<Client>> = LazyLock::new(|| {
-    tls::preconfigure(Client::builder())
+    tls::builder()
         .redirect(Policy::none())
         .dns_resolver(Arc::new(PublicOnly))
         .build()

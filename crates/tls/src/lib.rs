@@ -1,7 +1,7 @@
-//! One TLS setup for every HTTP client that takes it.
+//! One TLS setup for every HTTP client.
 //!
 //! reqwest builds a fresh certificate verifier for each client, and on Linux that reads and
-//! parses the whole system root store each time. A client from [`client`] or [`preconfigure`]
+//! parses the whole system root store each time. A client from [`client`] or [`builder`]
 //! shares one verifier instead. It reads the store on the first handshake that needs it, rather
 //! than on whichever thread builds the client, and again when a server's authority is not in it.
 
@@ -24,11 +24,7 @@ const CURRENT_FOR: Duration = Duration::from_secs(5);
 static CONFIG: LazyLock<Option<ClientConfig>> = LazyLock::new(config);
 
 /// The plain client behind [`client`].
-static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    preconfigure(reqwest::Client::builder())
-        .build()
-        .unwrap_or_default()
-});
+static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| builder().build().unwrap_or_default());
 
 /// The setup behind [`websocket`].
 static WEBSOCKET: LazyLock<Option<Arc<ClientConfig>>> = LazyLock::new(|| {
@@ -45,7 +41,13 @@ struct Roots {
     provider: Arc<CryptoProvider>,
     load: fn(Arc<CryptoProvider>) -> Loaded,
     current_for: Duration,
-    held: Mutex<Option<(Loaded, Instant)>>,
+    held: Mutex<Option<Held>>,
+}
+
+/// What the last read of the root store came to, and when that was.
+struct Held {
+    loaded: Loaded,
+    read: Instant,
 }
 
 /// A client with reqwest's defaults and the shared verifier. Clones share one connection pool,
@@ -54,9 +56,14 @@ pub fn client() -> reqwest::Client {
     CLIENT.clone()
 }
 
-/// Hands `builder` the shared TLS setup. It offers HTTP/2 and HTTP/1.1 the way reqwest does by
-/// default, so a builder held to HTTP/1 must not take it.
-pub fn preconfigure(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+/// reqwest's builder with the shared verifier. Its TLS setup offers HTTP/2 and HTTP/1.1 the way
+/// reqwest does by default, so a client held to HTTP/1 cannot be built from it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "every other client is built from this one"
+)]
+pub fn builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
     match CONFIG.as_ref() {
         Some(config) => builder.use_preconfigured_tls(config.clone()),
         None => builder,
@@ -84,21 +91,36 @@ impl Roots {
         }
     }
 
-    fn verifier(&self) -> Loaded {
-        self.verifier_unless(Result::is_err)
+    /// The verifier held, made first when there is none.
+    fn current(&self) -> Loaded {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*held {
+            Some(Held { loaded: Ok(it), .. }) => Ok(it.clone()),
+            _ => self.read(&mut held),
+        }
     }
 
-    /// The verifier held, or one made anew when there is none or when `stale` refuses the one
-    /// held and that is no longer current.
-    fn verifier_unless(&self, stale: impl Fn(&Loaded) -> bool) -> Loaded {
+    /// A verifier made after `seen`, or `seen` itself while that is still current.
+    fn newer_than(&self, seen: &Arc<dyn ServerCertVerifier>) -> Loaded {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((loaded, read)) = held.as_ref()
-            && (read.elapsed() < self.current_for || !stale(loaded))
+        match &*held {
+            Some(Held { loaded: Ok(it), .. }) if !Arc::ptr_eq(it, seen) => Ok(it.clone()),
+            _ => self.read(&mut held),
+        }
+    }
+
+    /// Reads the root store into `held`, or answers what it holds when that is still current.
+    fn read(&self, held: &mut Option<Held>) -> Loaded {
+        if let Some(Held { loaded, read }) = held
+            && read.elapsed() < self.current_for
         {
             return loaded.clone();
         }
         let loaded = (self.load)(self.provider.clone());
-        *held = Some((loaded.clone(), Instant::now()));
+        *held = Some(Held {
+            loaded: loaded.clone(),
+            read: Instant::now(),
+        });
         loaded
     }
 }
@@ -121,14 +143,13 @@ impl ServerCertVerifier for Roots {
         let verify = |verifier: &dyn ServerCertVerifier| {
             verifier.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
         };
-        let verifier = self.verifier()?;
+        let verifier = self.current()?;
         let verified = verify(&*verifier);
         let Err(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)) = verified
         else {
             return verified;
         };
-        let fresh = self
-            .verifier_unless(|held| held.as_ref().is_ok_and(|held| Arc::ptr_eq(held, &verifier)))?;
+        let fresh = self.newer_than(&verifier)?;
         match Arc::ptr_eq(&fresh, &verifier) {
             true => verified,
             false => verify(&*fresh),
@@ -141,7 +162,7 @@ impl ServerCertVerifier for Roots {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.verifier()?.verify_tls12_signature(message, cert, dss)
+        self.current()?.verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -150,11 +171,11 @@ impl ServerCertVerifier for Roots {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.verifier()?.verify_tls13_signature(message, cert, dss)
+        self.current()?.verify_tls13_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        match self.verifier() {
+        match self.current() {
             Ok(verifier) => verifier.supported_verify_schemes(),
             Err(_) => self
                 .provider

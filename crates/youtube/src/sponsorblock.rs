@@ -26,7 +26,7 @@ pub struct SponsorBlock {
 impl Default for SponsorBlock {
     fn default() -> Self {
         Self {
-            http: music::tls::client(),
+            http: tls::client(),
         }
     }
 }

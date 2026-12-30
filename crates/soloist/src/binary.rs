@@ -278,7 +278,7 @@ fn client() -> Result<reqwest::Client> {
             false => attempt.error("the soloist download was sent somewhere unexpected"),
         }
     });
-    reqwest::Client::builder()
+    tls::builder()
         .redirect(redirects)
         .connect_timeout(CONNECT_PATIENCE)
         .timeout(DOWNLOAD_PATIENCE)

@@ -1662,7 +1662,7 @@ impl Sonora {
         };
         let settings = self.accounts.settings.clone();
         self.run(async move {
-            if let Err(error) = server::check(music::tls::client(), socket).await {
+            if let Err(error) = server::check(tls::client(), socket).await {
                 log::info!("listening: no server at the address given: {error:#}");
                 return Ok(SessionServerAnswer::Silent);
             }

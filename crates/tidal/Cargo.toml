@@ -17,6 +17,7 @@ jiff.workspace = true
 log.workspace = true
 md-5.workspace = true
 music.workspace = true
+tls.workspace = true
 open.workspace = true
 reqwest.workspace = true
 rodio.workspace = true

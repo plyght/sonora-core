@@ -87,10 +87,7 @@ struct DpopBoundAuthCode {
 /// `username` and hands it over. The device signs in before it answers, so `Ok` means it holds
 /// a session. It still writes the sign-in to its store afterwards.
 pub(super) async fn offer(port: u16, username: &str, signer: Signer) -> Result<()> {
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(TIMEOUT)
-        .build()?;
+    let http = tls::builder().no_proxy().timeout(TIMEOUT).build()?;
     let url = format!("http://127.0.0.1:{port}/zc");
     let info: Info = http
         .get(&url)

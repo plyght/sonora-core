@@ -53,7 +53,7 @@ pub struct ArtworkSearch {
 impl Default for ArtworkSearch {
     fn default() -> Self {
         Self {
-            http: music::tls::client(),
+            http: tls::client(),
         }
     }
 }

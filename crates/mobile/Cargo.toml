@@ -25,6 +25,7 @@ logic.workspace = true
 lyric-sources.workspace = true
 lyrics.workspace = true
 music.workspace = true
+tls.workspace = true
 plex.workspace = true
 reqwest.workspace = true
 ring.workspace = true
