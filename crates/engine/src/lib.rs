@@ -1155,10 +1155,6 @@ struct Playing<F: Fetch> {
     /// The track's normalisation gain, applied to every sample as it is decoded. Each track
     /// carries its own, so a gapless join changes it on the first sample of the next one.
     gain: f32,
-
-    /// Whether the decoder has run out while the join into this track is still to be heard, so
-    /// its own end waits for that one.
-    spent: bool,
 }
 
 impl<F: Fetch> Playing<F> {
@@ -1192,7 +1188,6 @@ impl<F: Fetch> Playing<F> {
             base,
             offset,
             gain,
-            spent: false,
         };
         playing.announce(fetch, normalise, events);
         Some(playing)
@@ -1273,6 +1268,12 @@ struct Mark {
 }
 
 impl Mark {
+    /// How long the output plays before it reaches sample `at` of the queue.
+    fn until(&self, at: u64, cue: &Cue) -> Duration {
+        let frames = at.saturating_sub(cue.played()) / u64::from(self.channels).max(1);
+        Duration::from_secs_f64(frames as f64 / f64::from(self.rate).max(1.0))
+    }
+
     /// Where the sound is: what the output has drawn from this track, from where it started.
     fn at(&self, cue: &Cue) -> Duration {
         let mine = cue.played().saturating_sub(self.offset);
@@ -1316,6 +1317,9 @@ struct Join<F: Fetch> {
     /// Where the ended track's own sound stops, when the output reopens at another rate for the
     /// next one. Silence fills the rest up to `at`, and the next track is written only after that.
     apart: Option<u64>,
+    /// Whether the decoder ran through the next track before this join was heard, so that track's
+    /// own end waits for it.
+    then_ends: bool,
 }
 
 /// Decodes and writes until told otherwise. Every wait here is on the queue draining or on a
@@ -1368,8 +1372,8 @@ fn audio_loop<F: Fetch>(
         let apart = joining.as_ref().is_some_and(|join| join.apart.is_some())
             || reopens_by.is_some_and(|by| Instant::now() < by);
         // a track that ends before the join into it is heard waits for that join first
-        let spent = joining.is_some() && current.as_ref().is_some_and(|held| held.spent);
-        let idle = current.is_none() || !playing || apart || spent || paced.full();
+        let then_ends = joining.as_ref().is_some_and(|join| join.then_ends);
+        let idle = current.is_none() || !playing || apart || then_ends || paced.full();
         let job = match (stashed.take(), idle) {
             (Some(job), _) => Some(job),
             (None, false) => match jobs.try_recv() {
@@ -1378,19 +1382,18 @@ fn audio_loop<F: Fetch>(
                 Err(TryRecvError::Disconnected) => return,
             },
             (None, true) => {
-                let ahead = |at: u64| {
-                    let channels = heard.get().map_or(2, |mark| mark.channels);
-                    let frames = at.saturating_sub(cue.played()) / u64::from(channels.max(1));
-                    Duration::from_secs_f64(frames as f64 / f64::from(paced.rate().max(1)))
+                let mark = heard.get();
+                let until = |at| {
+                    let mark = mark.as_ref();
+                    mark.map_or(Duration::ZERO, |mark| mark.until(at, &cue))
                 };
-                let due = interval
-                    .saturating_sub(reported_at.elapsed())
-                    .min(Paced::refill(ahead(written)))
-                    .min(reopens_by.map_or(Duration::MAX, |by| {
-                        by.saturating_duration_since(Instant::now())
-                    }));
-                let join_in = joining.as_ref().map(|join| ahead(join.at));
-                let waited = match idle_wait(playing, join_in, due) {
+                let wake = Wake {
+                    report: interval.saturating_sub(reported_at.elapsed()),
+                    refill: Paced::refill(until(written)),
+                    reopen: reopens_by.map(|by| by.saturating_duration_since(Instant::now())),
+                    join: joining.as_ref().map(|join| until(join.at)),
+                };
+                let waited = match wake.wait(playing) {
                     Some(timeout) => jobs.recv_timeout(timeout),
                     None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 };
@@ -1642,7 +1645,6 @@ fn audio_loop<F: Fetch>(
                             }
                             held.base = position;
                             held.offset = 0;
-                            held.spent = false;
                         }
                     }
                     joining = None;
@@ -1667,13 +1669,9 @@ fn audio_loop<F: Fetch>(
             continue;
         }
 
-        let decoded = match held.spent {
-            true => None,
-            false => held.take(CHUNK, paced.buffer(held.samples(CHUNK))),
-        };
-        let Some(samples) = decoded else {
+        let Some(samples) = held.take(CHUNK, paced.buffer(held.samples(CHUNK))) else {
             if let Some(join) = &mut joining {
-                held.spent = true;
+                join.then_ends = true;
                 // A track shorter than what the resampler holds back never pushed out the sound
                 // right before its own join, so that is let out here or the join is never heard.
                 if written < join.at {
@@ -1726,6 +1724,7 @@ fn audio_loop<F: Fetch>(
                 next,
                 at,
                 apart,
+                then_ends: false,
             });
             continue;
         };
@@ -1758,17 +1757,30 @@ fn line_up<F: Fetch>(
     apart
 }
 
-/// How long an idle audio thread waits for a job, or `None` to wait however long the next one
-/// takes. While playing it wakes when something is `due`, a position report or room in the queue.
-/// A join `join_in` away is looked for at the short poll once it is near, even paused, as the
-/// output can take a few samples after a pause and the join's events land on the sample.
-fn idle_wait(playing: bool, join_in: Option<Duration>, due: Duration) -> Option<Duration> {
-    let join_in = join_in.map(|wait| wait.saturating_sub(JOIN_NEAR));
-    match (playing, join_in) {
-        (true, None) => Some(due.max(Paced::poll())),
-        (true, Some(join_in)) => Some(due.min(join_in).max(Paced::poll())),
-        (false, Some(join_in)) if join_in.is_zero() => Some(Paced::poll()),
-        (false, _) => None,
+/// How long an idle audio thread may sleep before each thing it has to wake for.
+struct Wake {
+    /// The next position report.
+    report: Duration,
+    /// Room in the queue worth filling.
+    refill: Duration,
+    /// The end of the wait for the output to reopen at another rate, while there is one.
+    reopen: Option<Duration>,
+    /// The join being waited for, while there is one.
+    join: Option<Duration>,
+}
+
+impl Wake {
+    /// How long to wait for a job, or `None` to wait however long the next one takes. A paused
+    /// thread wakes for a join alone, and only once that is near, as the output can take a few
+    /// samples after a pause and the join's events land on the sample.
+    fn wait(&self, playing: bool) -> Option<Duration> {
+        let join = self.join.map(|join| join.saturating_sub(JOIN_NEAR));
+        if !playing {
+            return join.is_some_and(|join| join.is_zero()).then(Paced::poll);
+        }
+        let due = [Some(self.report), Some(self.refill), self.reopen, join];
+        let due = due.into_iter().flatten().min();
+        Some(due.unwrap_or_default().max(Paced::poll()))
     }
 }
 
@@ -1887,7 +1899,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    /// How long every clip of [`Clips`] but one plays. The decoder runs about 3 s ahead of the
+    /// How long every clip of [`Clips`] but two plays. The decoder runs about 3 s ahead of the
     /// output at 44.1 kHz, so a shorter clip ends before the join into it is heard.
     const CLIP: Duration = Duration::from_secs(4);
     /// The track whose clip is over in less time than the decoder runs ahead of the sound.
@@ -2344,6 +2356,30 @@ mod tests {
             },
         );
         assert_eq!(current, Some(TrackId::from("three")));
+    }
+
+    #[test]
+    fn an_idle_audio_thread_sleeps_until_something_is_due() {
+        let [soon, later] = [1, 60].map(Duration::from_secs);
+        let wake = |join| Wake {
+            report: soon,
+            refill: later,
+            reopen: None,
+            join,
+        };
+        assert_eq!(wake(None).wait(true), Some(soon));
+        assert_eq!(wake(Some(later)).wait(true), Some(soon));
+        // a join is looked for at the short poll once it is near, even paused
+        assert_eq!(wake(Some(JOIN_NEAR)).wait(true), Some(Paced::poll()));
+        assert_eq!(wake(Some(JOIN_NEAR)).wait(false), Some(Paced::poll()));
+        assert_eq!(wake(Some(later)).wait(false), None);
+        assert_eq!(wake(None).wait(false), None);
+        // something overdue still waits a poll rather than spinning
+        let overdue = Wake {
+            report: Duration::ZERO,
+            ..wake(None)
+        };
+        assert_eq!(overdue.wait(true), Some(Paced::poll()));
     }
 
     #[test]

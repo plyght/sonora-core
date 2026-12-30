@@ -180,14 +180,21 @@ impl Iterator for Feed {
             self.start()?;
         }
         self.run -= 1;
-        match &mut self.current {
-            Some(chunk) if !self.silent => Some(chunk.play(self.run == 0)),
-            _ => Some(0.),
+        let Some(chunk) = self.current.as_mut().filter(|_| !self.silent) else {
+            return Some(0.);
+        };
+        let sample = chunk.next_sample();
+        if self.run == 0 {
+            chunk.report();
         }
+        Some(sample)
     }
 }
 
 impl Source for Feed {
+    /// What is left of the run, though rodio's docs ask for the whole span. Its mixer reads this as
+    /// what is left, and asks for the format again only once that has played, so a run that went
+    /// on past its packet would play the next one in this one's channel count.
     fn current_span_len(&self) -> Option<usize> {
         Some(self.ahead().samples)
     }

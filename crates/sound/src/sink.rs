@@ -17,13 +17,14 @@ use crate::feed::Player;
 use crate::output::{self, Output};
 use crate::resample::Resampler;
 
-/// How many packets stay queued before a write blocks. This is what paces the decoder to real
-/// time; deeper rides out network hiccups, but the decoder's position runs this far ahead of
-/// what is heard.
-const QUEUED_CHUNKS: usize = 32;
+/// How many packets stay queued while a decoder keeps up, which rides out network hiccups.
+const LEAST_CHUNKS: usize = 26;
 /// How many packets a decoder lets play out of a full queue before it fills it again. Waking once
-/// for several costs less than once for each, and the queue never falls under 26 between.
+/// for several costs less than once for each.
 const REFILL_CHUNKS: usize = 6;
+/// How many packets stay queued before a write blocks. This is what paces the decoder to real
+/// time, and how far the decoder's position runs ahead of what is heard.
+const QUEUED_CHUNKS: usize = LEAST_CHUNKS + REFILL_CHUNKS;
 /// How many frames each piece of a flushed resampler tail is queued in.
 const TAIL_FRAMES: usize = 1024;
 /// How many played-out sample buffers are kept for the next packets. A clear retires the whole
@@ -303,22 +304,19 @@ impl Chunk {
         }
     }
 
-    /// Hands out the next sample, and the count of what was played with the `last` one of a run.
-    /// Only up to `left` samples may be asked for.
+    /// Hands out the next sample. Only up to `left` samples may be asked for, and `report` counts
+    /// them once a run of them is over.
     #[inline]
-    pub fn play(&mut self, last: bool) -> f32 {
+    pub fn next_sample(&mut self) -> f32 {
         let sample = self.samples[self.at];
         self.at += 1;
         self.unreported += 1;
-        if last {
-            self.report();
-        }
         sample
     }
 
-    /// Hands in what was played. What a retired chunk played belongs to the old position, whose
-    /// count the clear has set back to zero, so it is dropped.
-    fn report(&mut self) {
+    /// Counts what was handed out since the last report as played. What a retired chunk played
+    /// belongs to the old position, whose count the clear has set back to zero, so it is dropped.
+    pub fn report(&mut self) {
         let unreported = std::mem::take(&mut self.unreported);
         if unreported > 0 && self.generation.load(Ordering::Relaxed) == self.born {
             self.played.fetch_add(unreported as u64, Ordering::Relaxed);
@@ -731,10 +729,12 @@ pub fn packet(samples: Vec<f32>, channels: u16, rate: u32) -> Option<Packet> {
 
 #[cfg(test)]
 mod tests {
+    use rodio::Source as _;
+
     use super::*;
     use crate::audio::{Meter, Volume};
     use crate::equalizer::{Curve, EqualizerWriter};
-    use crate::feed::feed;
+    use crate::feed::{Feed, feed};
     use crate::spectrum::{Analyzer, Spectrum};
 
     /// A stereo track comes out the same whichever way the mono one before it stopped: on its
@@ -870,6 +870,55 @@ mod tests {
         assert_eq!(queue.cut(102), 102);
         assert_eq!(source.take(512).filter(|&sample| sample == 0.5).count(), 2);
         assert_eq!(cue.played(), 103);
+    }
+
+    /// The mixer converts a run by the format the feed names before it starts, so that has to be
+    /// the format the run plays in, whatever was paused, cut or cleared on the way.
+    #[test]
+    fn a_feed_names_the_format_of_the_run_it_plays_next() {
+        const MONO: f32 = 0.25;
+        const STEREO: f32 = 0.5;
+        /// Plays the next run and answers its level, which tells the packet it came from.
+        fn run(source: &mut Feed) -> f32 {
+            let channels = source.channels().get();
+            let samples = source.current_span_len().unwrap();
+            let heard: Vec<f32> = source.take(samples).collect();
+            assert!(heard.iter().all(|&sample| sample == heard[0]));
+            let named = match heard[0] {
+                MONO => channels == 1,
+                STEREO => channels == 2,
+                _ => true,
+            };
+            assert!(named, "{} played as {channels} channels", heard[0]);
+            heard[0]
+        }
+        let (cue, _) = Cue::new();
+        let (player, mut source) = feed();
+        let player = Arc::new(player);
+        let format = PublishedFormat::default();
+        let mut queue = Queue::new(player.clone(), format, 48_000, cue.clone());
+        let mono = || packet(vec![MONO; 101], 1, 48_000).unwrap();
+        let stereo = || packet(vec![STEREO; 200], 2, 48_000).unwrap();
+
+        queue.write(mono());
+        let join = 101 + queue.write(stereo()) as u64;
+        queue.write(mono());
+        assert_eq!(run(&mut source), MONO);
+        player.pause();
+        assert_eq!(run(&mut source), 0.);
+        player.play();
+        queue.cut(join);
+        while cue.played() < join {
+            assert_ne!(run(&mut source), 0.);
+        }
+        assert_eq!(run(&mut source), 0., "what was cut never plays");
+
+        queue.write(stereo());
+        assert_eq!(run(&mut source), STEREO);
+        cue.clear();
+        cue.arm();
+        queue.write(mono());
+        assert_eq!(run(&mut source), MONO, "what was cleared never plays");
     }
 
     /// A player and the chain its queue plays through, as an output opens them.
