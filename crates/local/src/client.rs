@@ -144,8 +144,7 @@ pub struct LocalClient {
 /// library. The first of two entries sharing an id wins, as a walk finds it.
 #[derive(Default)]
 struct Lookup {
-    /// The tracks that have an id, in the order of their ids. A map would hold every id again.
-    tracks: Vec<u32>,
+    tracks: ById,
     albums: HashMap<String, usize>,
     artists: HashMap<String, usize>,
     /// Each album's tracks in scan order.
@@ -158,11 +157,11 @@ struct Lookup {
 
 impl Lookup {
     fn new(scanned: &Scanned) -> Self {
-        let mut lookup = Self::default();
+        let mut lookup = Self {
+            tracks: ById::new(&scanned.tracks),
+            ..Self::default()
+        };
         for (at, track) in scanned.tracks.iter().enumerate() {
-            if track.id.is_some() {
-                lookup.tracks.push(at as u32);
-            }
             if let Some(album) = &track.album_id {
                 lookup
                     .album_tracks
@@ -171,9 +170,6 @@ impl Lookup {
                     .push(at);
             }
         }
-        lookup
-            .tracks
-            .sort_by_key(|&at| scanned.tracks[at as usize].id.as_ref());
         for (at, album) in scanned.albums.iter().enumerate() {
             lookup.albums.entry(album.id.to_string()).or_insert(at);
         }
@@ -192,6 +188,32 @@ impl Lookup {
     }
 }
 
+/// Where the tracks that have an id stand in their list, in the order of the ids. A map would hold
+/// every id a second time.
+#[derive(Default)]
+struct ById(Vec<u32>);
+
+impl ById {
+    fn new(tracks: &[Track]) -> Self {
+        let mut places: Vec<u32> = (0..)
+            .zip(tracks)
+            .filter_map(|(at, track)| track.id.is_some().then_some(at))
+            .collect();
+        places.sort_by_key(|&at| tracks[at as usize].id.as_ref());
+        Self(places)
+    }
+
+    /// The first track with `id` in `tracks`, which has to be the list this was made from.
+    fn find<'a>(&self, tracks: &'a [Track], id: &TrackId) -> Option<&'a Track> {
+        let track = |at: u32| &tracks[at as usize];
+        let first = self
+            .0
+            .partition_point(|&at| track(at).id.as_ref() < Some(id));
+        let found = track(*self.0.get(first)?);
+        (found.id.as_ref() == Some(id)).then_some(found)
+    }
+}
+
 impl LocalClient {
     pub fn new(scanned: Scanned, database: Database, index: Index) -> Self {
         Self {
@@ -207,14 +229,9 @@ impl LocalClient {
 
     /// The track the library holds under `id` itself, ignoring moves.
     fn track_by_id(&self, id: &str) -> Option<&Track> {
-        let id = TrackId::from(id);
-        let track = |at: u32| &self.scanned.tracks[at as usize];
-        let first = self
-            .lookup
+        self.lookup
             .tracks
-            .partition_point(|&at| track(at).id.as_ref() < Some(&id));
-        let found = track(*self.lookup.tracks.get(first)?);
-        (found.id.as_ref() == Some(&id)).then_some(found)
+            .find(&self.scanned.tracks, &TrackId::from(id))
     }
 
     /// The album the library holds under `id` itself, ignoring moves.
@@ -1422,6 +1439,28 @@ mod tests {
         assert_eq!(share_of(Path::new(r"\\?\UNC\nas\music\a.flac")), nas);
         assert_eq!(share_of(Path::new(r"C:\Music\a.flac")), None);
         assert_ne!(share_of(Path::new(r"\\evil.example\music\a.flac")), nas);
+    }
+
+    #[test]
+    fn of_two_tracks_with_one_id_the_first_scanned_is_found() {
+        let mut nameless = test_track("local:none", "No id", "Artist", "Album");
+        nameless.id = None;
+        let tracks = [
+            test_track("local:b", "First", "Artist", "Album"),
+            nameless,
+            test_track("local:a", "Other", "Artist", "Album"),
+            test_track("local:b", "Second", "Artist", "Album"),
+        ];
+        let places = ById::new(&tracks);
+        let found = |id: &str| {
+            places
+                .find(&tracks, &TrackId::from(id))
+                .map(|track| &*track.name)
+        };
+
+        assert_eq!(found("local:b"), Some("First"));
+        assert_eq!(found("local:a"), Some("Other"));
+        assert_eq!(found("local:c"), None);
     }
 
     fn test_track(id: &str, name: &str, artists: &str, album: &str) -> Track {
